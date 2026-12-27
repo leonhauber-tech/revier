@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Revier Gut Haushof</title>
+<meta name="theme-color" content="#3b2f22">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Revier">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --braun:#3b2f22; --gruen:#2f4a2a; --hell:#f4f1ea; --text:#1d1d1b; --grau:#6b6b66;
+          --rot:#c0392b; --orange:#e67e22; --gelb:#d4ac0d; --ok:#2e8b3e; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; font-family:system-ui,-apple-system,sans-serif; color:var(--text); background:var(--hell); }
+  button, input, textarea, select { font-family:inherit; }
+  #map { position:absolute; inset:0; }
+  .bar { position:absolute; left:0; right:0; top:0; z-index:1000; display:flex; gap:8px; align-items:center;
+         padding:calc(env(safe-area-inset-top) + 8px) 10px 8px; background:rgba(59,47,34,.95); color:#fff; font-size:14px; }
+  .bar .titel { font-weight:600; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pill { background:rgba(255,255,255,.18); border-radius:12px; padding:3px 9px; white-space:nowrap; }
+  .pill.off { background:#a35a00; }
+  .bar button { background:none; border:0; color:#fff; font-size:20px; padding:4px 6px; }
+  .fabs { position:absolute; z-index:1000; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 16px);
+          display:flex; gap:10px; justify-content:center; pointer-events:none; }
+  .fab { pointer-events:auto; border:0; border-radius:30px; padding:14px 18px; font-size:16px; font-weight:700; color:#fff;
+         box-shadow:0 4px 14px rgba(0,0,0,.35); background:var(--gruen); }
+  .fab.braun { background:var(--braun); }
+  .fab .zahl { display:inline-block; min-width:22px; margin-left:6px; padding:1px 6px; border-radius:11px; background:#fff; color:var(--gruen); }
+  .legende { position:absolute; z-index:1000; right:8px; bottom:calc(env(safe-area-inset-bottom) + 84px); background:rgba(255,255,255,.92);
+             border-radius:8px; padding:6px 8px; font-size:12px; line-height:1.6; }
+  .legende span { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; vertical-align:-1px; }
+  .leaflet-bottom.leaflet-left { margin-bottom:calc(env(safe-area-inset-bottom) + 76px); }
+  /* Kartensymbole */
+  .mk { width:30px; height:30px; border-radius:50%; border:3px solid #fff; color:#fff; font-weight:800; font-size:12px;
+        display:flex; align-items:center; justify-content:center; box-shadow:0 1px 4px rgba(0,0,0,.6); }
+  .mk-rot { background:var(--rot); } .mk-orange { background:var(--orange); } .mk-gelb { background:var(--gelb); }
+  .mk-gruen { background:var(--ok); } .mk-gast { background:#3b2f22; } .mk-gesperrt { background:var(--rot); }
+  .mk-meins { background:#f2c94c; color:#3b2f22; border-color:#3b2f22; transform:scale(1.35); }
+  .mk-pending { border-style:dashed; }
+  /* Seiten */
+  .seite { position:absolute; inset:0; z-index:2000; background:var(--hell); overflow:auto; display:none;
+           padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 96px); }
+  .seite.offen { display:block; }
+  h2 { margin:4px 0 6px; font-size:21px; }
+  label.feld { display:block; font-weight:600; margin:16px 0 6px; }
+  .meta { color:var(--grau); font-size:14px; }
+  .gps { background:#fff; border-radius:10px; padding:10px 12px; font-size:15px; }
+  .gps b.gut { color:#1e7d32; } .gps b.mittel { color:#a35a00; } .gps b.schlecht { color:var(--rot); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chips label { background:#fff; border:2px solid #d6d2c8; border-radius:20px; padding:10px 14px; font-size:16px; }
+  .chips input { display:none; }
+  .chips label:has(input:checked) { border-color:var(--gruen); background:#e3ecdf; font-weight:600; }
+  input[type=number], input[type=text], input[type=date], textarea, select { width:100%; font-size:17px; padding:10px; border-radius:8px; border:1px solid #c9c5bb; background:#fff; }
+  textarea { min-height:70px; }
+  .reihe { display:flex; gap:10px; } .reihe > * { flex:1; }
+  .fotos { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .fotos img { width:84px; height:84px; object-fit:cover; border-radius:8px; }
+  .fotoknoepfe { display:flex; gap:8px; flex-wrap:wrap; }
+  .fotobox { position:relative; display:inline-block; }
+  .fotobox button { position:absolute; top:-6px; right:-6px; width:26px; height:26px; border-radius:50%; border:0; background:#1d1d1b; color:#fff; font-size:14px; line-height:26px; padding:0; }
+  .knopfleiste { position:fixed; left:0; right:0; bottom:0; display:flex; gap:10px; padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);
+                 background:var(--hell); border-top:1px solid #ddd8cc; z-index:5; }
+  .knopf { flex:1; font-size:17px; padding:14px; border-radius:10px; border:0; font-weight:600; cursor:pointer; text-align:center; }
+  .knopf.primaer { background:var(--gruen); color:#fff; } .knopf.sekundaer { background:#e2ded4; color:var(--text); }
+  .knopf.warn { background:#fbe3d6; color:#8a2b10; } .knopf.braun { background:var(--braun); color:#fff; }
+  .knopf:disabled { opacity:.45; }
+  .knopf.klein { flex:none; padding:9px 13px; font-size:15px; }
+  .knopfgitter { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+  .knopfgitter .breit { grid-column:1 / -1; }
+  .badge { display:inline-block; padding:3px 10px; border-radius:12px; color:#fff; font-weight:600; font-size:14px; }
+  .b-rot { background:var(--rot); } .b-orange { background:var(--orange); } .b-gelb { background:var(--gelb); } .b-gruen { background:var(--ok); }
+  .karte { background:#fff; border-radius:10px; padding:10px 12px; margin-top:10px; }
+  .gruende { margin:8px 0 0; padding-left:18px; font-size:15px; }
+  .mtab { width:100%; border-collapse:collapse; font-size:14px; }
+  .mtab td { padding:7px 4px; border-top:1px solid #eee; vertical-align:top; }
+  .mtab td:last-child { text-align:right; white-space:nowrap; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:0; }
+  .verlauf { font-size:14px; color:var(--grau); margin:8px 0 0; padding-left:18px; }
+  .verlauf li { margin-bottom:6px; }
+  .hinweis { background:#fff4e0; border-radius:8px; padding:10px 12px; font-size:14px; margin-top:10px; }
+  .gesperrt-warnung { background:var(--rot); color:#fff; border-radius:10px; padding:14px; font-size:18px; font-weight:800; margin-top:12px; text-align:center; }
+  .meinstand { background:#f2c94c; color:#3b2f22; border-radius:10px; padding:12px; font-weight:700; margin-top:12px; }
+  .eintrag { display:flex; gap:12px; align-items:center; background:#fff; border-radius:10px; padding:12px; margin-bottom:8px; cursor:pointer; }
+  .eintrag .kz { width:34px; height:34px; border-radius:50%; color:#fff; font-weight:800; font-size:12px; display:flex; align-items:center; justify-content:center; flex:none; }
+  .eintrag .txt { flex:1; min-width:0; } .eintrag .txt b { display:block; }
+  .eintrag .dist { font-weight:600; white-space:nowrap; }
+  .filter { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .filter button { border:2px solid #d6d2c8; background:#fff; border-radius:16px; padding:6px 12px; font-size:14px; }
+  .filter button.an { border-color:var(--gruen); background:#e3ecdf; font-weight:600; }
+  .punkt { background:#fff; border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  .punkt .frage { font-weight:600; margin-bottom:8px; }
+  .punkt .chips label { padding:7px 12px; font-size:15px; }
+  .punkt .chips label:has(input[value=Mangel]:checked) { border-color:var(--rot); background:#fbe3d6; }
+  .toast { position:absolute; z-index:3000; left:50%; transform:translateX(-50%); top:calc(env(safe-area-inset-top) + 60px);
+           background:#222; color:#fff; padding:10px 16px; border-radius:8px; font-size:15px; display:none; max-width:90%; }
+  .menu a, .menu button.zeile { display:block; width:100%; text-align:left; background:#fff; border:0; border-radius:10px; padding:14px; margin-bottom:8px; font-size:16px; color:var(--text); text-decoration:none; }
+  /* Position auf der Karte wählen */
+  #fadenkreuz, #waehlenLeiste { display:none; }
+  body.waehlen #fadenkreuz { display:block; position:absolute; z-index:1500; left:50%; top:50%; width:44px; height:44px; margin:-22px 0 0 -22px; pointer-events:none;
+                    border:3px solid #c0392b; border-radius:50%; box-shadow:0 0 0 2px #fff, inset 0 0 0 2px #fff; }
+  body.waehlen #fadenkreuz::before, body.waehlen #fadenkreuz::after { content:''; position:absolute; background:#c0392b; }
+  body.waehlen #fadenkreuz::before { left:50%; top:-14px; bottom:-14px; width:2px; margin-left:-1px; }
+  body.waehlen #fadenkreuz::after { top:50%; left:-14px; right:-14px; height:2px; margin-top:-1px; }
+  body.waehlen #waehlenLeiste { display:block; position:absolute; z-index:1500; left:0; right:0; bottom:0; padding:12px 16px calc(env(safe-area-inset-bottom) + 12px); background:rgba(59,47,34,.95); }
+  body.waehlen .fabs, body.waehlen .legende { display:none; }
+  body.waehlen .leaflet-bottom.leaflet-left { margin-bottom:calc(env(safe-area-inset-bottom) + 130px); }
+  /* Kompass-Führung */
+  #seiteFuehren { background:#1f2a1d; color:#fff; }
+  #seiteFuehren .meta { color:#b9c4b4; }
+  .fuehren { display:flex; flex-direction:column; align-items:center; text-align:center; gap:6px; }
+  .fz-titel { font-size:16px; color:#d7e2d2; }
+  .fz-dist { font-size:56px; font-weight:800; line-height:1.05; letter-spacing:-1px; }
+  .fz-sub { font-size:14px; color:#b9c4b4; }
+  .fz-rose { position:relative; width:min(78vw,300px); height:min(78vw,300px); margin:14px 0 6px; }
+  .fz-ring { position:absolute; inset:0; border-radius:50%; border:3px solid #4d6247; transition:transform .15s linear; }
+  .fz-ring span { position:absolute; font-weight:700; font-size:18px; color:#d7e2d2; }
+  .fz-ring .n { top:6px; left:50%; transform:translateX(-50%); color:#ff6b5b; }
+  .fz-ring .s { bottom:6px; left:50%; transform:translateX(-50%); }
+  .fz-ring .o { right:10px; top:50%; transform:translateY(-50%); }
+  .fz-ring .w { left:10px; top:50%; transform:translateY(-50%); }
+  .fz-pfeil { position:absolute; inset:16%; transition:transform .15s linear; }
+  .fz-pfeil svg { width:100%; height:100%; fill:#f2c94c; filter:drop-shadow(0 2px 6px rgba(0,0,0,.5)); }
+  .fz-pfeil.da svg { fill:#5fd068; }
+  .fz-oben { position:absolute; left:50%; top:-12px; margin-left:-8px; border:8px solid transparent; border-top-color:#fff; }
+  .fz-hinweis { min-height:24px; font-size:18px; font-weight:700; }
+  .fz-werte { display:flex; gap:10px; width:100%; }
+  .fz-werte div { flex:1; background:#2b3a28; border-radius:10px; padding:10px 6px; display:flex; flex-direction:column; gap:2px; }
+  .fz-werte b { font-size:20px; }
+  .fz-warn { background:var(--rot); border-radius:10px; padding:10px; font-weight:800; width:100%; }
+  .fz-tipp { margin-top:8px; font-size:12px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="bar">
+  <span class="titel" id="titel">🦌 Revier</span>
+  <span id="netz" class="pill">…</span>
+  <span id="warte" class="pill" hidden></span>
+  <button id="btnSync" title="Synchronisieren">⟳</button>
+  <button id="btnMenu" title="Menü">☰</button>
+</div>
+
+<div class="legende" id="legende"></div>
+<div class="fabs" id="fabs"></div>
+<div class="toast" id="toast"></div>
+
+<div id="fadenkreuz" aria-hidden="true"></div>
+<div id="waehlenLeiste">
+  <div class="meta" style="color:#fff;margin-bottom:8px">Karte verschieben oder antippen, bis das Fadenkreuz auf der Einrichtung sitzt.</div>
+  <div style="display:flex;gap:10px">
+    <button class="knopf sekundaer" id="btnWaehlenAbbrechen">Abbrechen</button>
+    <button class="knopf primaer" id="btnHierSetzen">Hier setzen</button>
+  </div>
+</div>
+
+<!-- Detail einer Einrichtung -->
+<section class="seite" id="seiteDetail">
+  <div id="detailInhalt"></div>
+  <div class="knopfleiste"><button class="knopf sekundaer" id="btnDetailZu">Zurück zur Karte</button></div>
+</section>
+
+<!-- Formulare (Neu/Bearbeiten, Maßnahme, Prüfung, Mangel, Fotos …) werden per Script gefüllt -->
+<section class="seite" id="seiteForm">
+  <div id="formInhalt"></div>
+  <div class="meta" id="formHinweis" style="margin-top:12px"></div>
+  <div class="knopfleiste">
+    <button class="knopf sekundaer" id="btnFormAbbrechen">Abbrechen</button>
+    <button class="knopf primaer" id="btnFormSpeichern">Speichern</button>
+  </div>
+</section>
+
+<!-- Übersicht / Liste -->
+<section class="seite" id="seiteListe">
+  <h2 id="listeTitel">Übersicht</h2>
+  <div class="filter" id="listeFilter"></div>
+  <div id="listeInhalt"></div>
+  <div class="knopfleiste"><button class="knopf sekundaer" id="btnListeZu">Zurück zur Karte</button></div>
+</section>
+
+<!-- Kompass-Führung -->
+<section class="seite" id="seiteFuehren">
+  <div class="fuehren">
+    <div class="fz-titel" id="fzTitel">Zum Stand</div>
+    <div class="fz-dist"><span id="fzDist">–</span></div>
+    <div class="fz-sub" id="fzGenau">GPS wird gesucht …</div>
+    <div class="fz-warn" id="fzWarn" hidden>⚠ GESPERRT – nicht besteigen</div>
+    <div class="fz-rose">
+      <div class="fz-ring" id="fzRing"><span class="n">N</span><span class="o">O</span><span class="s">S</span><span class="w">W</span></div>
+      <div class="fz-pfeil" id="fzPfeil"><svg viewBox="0 0 100 100"><path d="M50 6 L78 80 L50 64 L22 80 Z"/></svg></div>
+      <div class="fz-oben"></div>
+    </div>
+    <div class="fz-hinweis" id="fzHinweis"></div>
+    <div class="fz-werte">
+      <div><span class="meta">Handy zeigt nach</span><b id="fzHandy">–</b></div>
+      <div><span class="meta">Ziel liegt in Richtung</span><b id="fzZiel">–</b></div>
+    </div>
+    <button class="knopf sekundaer" id="btnKompassStart" hidden>🧭 Kompass freigeben</button>
+    <div class="meta fz-tipp">Handy flach vor dich halten. Zeigt der Pfeil nach oben, gehst du in die richtige Richtung. Pirschwege auf der Karte nutzen – die Führung zeigt die Luftlinie. Nahe an Fahrzeugen oder Zäunen kann der Kompass abweichen (ggf. eine Acht in die Luft zeichnen).</div>
+  </div>
+  <div class="knopfleiste">
+    <button class="knopf sekundaer" id="btnFuehrenKarte">Karte</button>
+    <button class="knopf primaer" id="btnFuehrenDetail">Details</button>
+  </div>
+</section>
+
+<!-- Menü -->
+<section class="seite menu" id="seiteMenu">
+  <h2>Menü</h2>
+  <div class="karte meta" id="menuInfo"></div>
+  <div style="height:12px"></div>
+  <button class="zeile" id="btnOffline">📥 Aktuellen Kartenausschnitt offline speichern</button>
+  <button class="zeile" id="btnWege">🥾 Wege neu laden</button>
+  <button class="zeile" id="btnVerwerfen" hidden>🗑 Abgelehnte Einträge verwerfen</button>
+  <button class="zeile" id="btnToken">🔑 Anderen Zugang verwenden</button>
+  <div class="meta" style="margin:10px 4px">Karte: © GeoBasis-DE / BKG (basemap.de), CC BY 4.0 · Luftbild: © Bayerische Vermessungsverwaltung, CC BY 4.0</div>
+  <div class="knopfleiste"><button class="knopf sekundaer" id="btnMenuZu">Schließen</button></div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
