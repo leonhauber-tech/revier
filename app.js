@@ -6,7 +6,7 @@
 /* ================= Einstellungen ================= */
 const CONFIG = {
   // URL der Apps-Script-Web-App (endet auf /exec) – nach der Bereitstellung hier eintragen:
-  API_URL: 'HIER_WEB_APP_URL_EINTRAGEN',
+  API_URL: 'https://script.google.com/macros/s/AKfycby0z_fcahgJiiw1CI6BgOeXOnDUIqjKxmU8b7LydsMF7DcKnJyXd9AusJNorzvxH6l1/exec',
   // Startansicht der Karte (Revier) – danach merkt sich die App die letzte Ansicht.
   START: [48.9045, 12.751],
   START_ZOOM: 15,
