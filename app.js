@@ -1,4 +1,4 @@
-/* Revier-App Gut Haushof – App (PWA), Version 1
+/* Revier-App Gut Haushof – App (PWA), Version 1.4
    Rollen: leitung (alles), helfer (Maßnahmen, Prüfung, Mangel, Fotos), gast (Sitze ansehen, zum zugeteilten Stand führen).
    Technik wie der Baum-Melder: offline, Ausgang (Outbox) mit Sync, Karte/Luftbild, Kompass-Führung. */
 'use strict';
@@ -13,6 +13,8 @@ const CONFIG = {
   SYNC_INTERVALL_MS: 60000,
   // Pirsch-/Jagdwege und Grenzen aus QGIS (GeoJSON in WGS 84), liegt neben dieser Datei auf GitHub
   WEGE_DATEI: 'wege.geojson',
+  // Grundstücksgrenzen (ALKIS-Flurstücke) aus QGIS, ebenfalls neben dieser Datei
+  GRENZEN_DATEI: 'grenzen.geojson',
 };
 
 const BASEMAP_URL = 'https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png';
@@ -195,11 +197,14 @@ function anwenden(e, action, d) {
   const v = { opId: d.opId, typ: action, datum: d.datum || new Date().toISOString(), von: meinName(), text: d.text || '',
     massnahmen: d.massnahmen || [], ergebnis: d.ergebnis || '', stunden: d.stunden || '', material: d.material || '', fotoLokal: d.fotos || [] };
   if (action === 'update') {
-    ['name', 'art', 'baujahr', 'notiz', 'fuerGaeste', 'lat', 'lon', 'genauigkeit', 'quelle'].forEach(k => { if (d[k] !== undefined) e[k] = d[k]; });
+    ['name', 'art', 'baujahr', 'notiz', 'fuerGaeste', 'lat', 'lon', 'genauigkeit', 'quelle', 'fabrikat', 'seriennummer', 'schloss', 'solar'].forEach(k => { if (d[k] !== undefined) e[k] = d[k]; });
     if (d.status === 'abgebaut') e.abgebaut = true;
     v.typ = d.status === 'abgebaut' ? 'abgebaut' : 'geaendert'; v.text = d.text || 'Angaben geändert';
   }
-  if (action === 'massnahme') (d.massnahmen || []).forEach(n => e.massnahmen[n] = { datum: v.datum, von: meinName() });
+  if (action === 'massnahme') (d.massnahmen || []).forEach(n => {
+    // nachgetragene ältere Einträge ersetzen keinen neueren
+    if (!e.massnahmen[n] || new Date(e.massnahmen[n].datum) < new Date(v.datum)) e.massnahmen[n] = { datum: v.datum, von: meinName() };
+  });
   if (action === 'pruefung') { e.zustand = d.ergebnis; e.mangel = d.ergebnis === 'in Ordnung' ? '' : d.text; e.letztePruefung = v.datum; }
   if (action === 'mangel') { if (e.zustand !== 'gesperrt') e.zustand = d.ergebnis; e.mangel = [e.mangel, d.text].filter(Boolean).join('; '); }
   if (action === 'behoben') { e.zustand = 'in Ordnung'; e.mangel = ''; }
@@ -208,19 +213,27 @@ function anwenden(e, action, d) {
 }
 
 /** Neuen Eintrag in den Ausgang legen, lokal anwenden und senden. */
-async function eintragen(action, data, meldung) {
+async function eintragen(action, data, meldung, opt = {}) {
   data.opId = data.opId || uuid();
-  await idb.put('outbox', { opKey: opKey(), action, data });
+  await idb.put('outbox', { opKey: opt.key || opKey(), action, data });
   const e = await idb.get('einrichtungen', data.id);
   if (e) { anwenden(e, action, data); await idb.put('einrichtungen', e); }
   toast(meldung || 'Gespeichert ✔');
   await zeichnen();
-  sync();
+  if (!opt.ohneSync) sync();
 }
 
 /* ================= Konfig & Status ================= */
 const artInfo = art => konfig().arten.find(a => a.art === art) || { art, kuerzel: String(art || '?').slice(0, 2), pruefMonate: 0, fuerGaeste: false };
 const massnahmenFuer = e => konfig().massnahmen.filter(m => !m.arten.length || m.arten.includes(e.art));
+
+/** Intervall in Tagen oder „Kalenderjahr“ (einmal pro Jahr, ab 1. Januar wieder offen). */
+const hatIntervall = m => !!(m.tage || m.jahr);
+const massnahmeOffen = (m, l) => !l || (m.jahr ? new Date(l.datum).getFullYear() < new Date().getFullYear() : tageSeit(l.datum) > m.tage);
+
+/* Wildkamera: Fabrikat, Seriennummer, Vorhängeschloss, Solarmodul; der Gurt läuft als Maßnahme mit */
+const istKamera = art => /kamera/i.test(art || '');
+const gurtMassnahme = art => konfig().massnahmen.find(m => /gurt/i.test(m.name) && (!m.arten.length || m.arten.includes(art)));
 
 function naechstePruefung(e) {
   const a = artInfo(e.art);
@@ -246,9 +259,7 @@ function status(e) {
     gruende.push(np.getTime() === 0 ? 'UVV-Prüfung: noch nie' : 'UVV-Prüfung fällig seit ' + fmtTag(np));
   } else if (np && np.getTime() - Date.now() < 30 * 864e5) gruende.push('UVV-Prüfung bis ' + fmtTag(np));
   massnahmenFuer(e).forEach(m => {
-    if (!m.tage) return;
-    const l = e.massnahmen && e.massnahmen[m.name];
-    if (!l || tageSeit(l.datum) > m.tage) offen.push(m.name);
+    if (hatIntervall(m) && massnahmeOffen(m, e.massnahmen && e.massnahmen[m.name])) offen.push(m.name);
   });
   if (offen.length) { if (ampel === 'gruen') ampel = 'gelb'; gruende.push('Offen: ' + offen.join(', ')); }
   return { ampel, gruende, offen, np, pruefFaellig };
@@ -277,11 +288,11 @@ const wegeLayer = L.geoJSON(null, {
   onEachFeature: (f, l) => { const p = f.properties || {}; const t = [p.name, p.typ].filter(Boolean).join(' · '); if (t) l.bindTooltip(esc(t), { sticky: true }); },
   pointToLayer: (f, ll) => L.circleMarker(ll, { radius: 5, color: '#fff', weight: 2, fillColor: '#7f8c8d', fillOpacity: 1 }),
 }).addTo(map);
-const ebenen = L.control.layers({ 'Luftbild': layerLuftbild, 'Karte': layerKarte }, { 'Wege & Grenzen': wegeLayer }, { position: 'topright' }).addTo(map);
+const ebenen = L.control.layers({ 'Luftbild': layerLuftbild, 'Karte': layerKarte }, { 'Wege & Reviergrenze': wegeLayer }, { position: 'topright' }).addTo(map);
 map.on('baselayerchange', e => ls.set('layer', e.layer === layerKarte ? 'karte' : 'luftbild'));
 L.control.zoom({ position: 'bottomleft' }).addTo(map);
 L.control.attribution({ prefix: false }).addAttribution('© BKG / BVV, CC BY 4.0').addTo(map);
-document.querySelector('.leaflet-top.leaflet-right').style.marginTop = 'calc(env(safe-area-inset-top) + 52px)';
+document.querySelector('.leaflet-top.leaflet-right').style.marginTop = 'calc(env(safe-area-inset-top) + 104px)';
 
 /** Linienstil nach Feld "typ" aus QGIS (Groß/klein egal, Teilwort reicht). */
 function wegStil(p) {
@@ -293,6 +304,45 @@ function wegStil(p) {
   if (t.includes('jagd') || t.includes('rücke') || t.includes('ruecke') || t.includes('weg')) return { color: '#ffffff', weight: 4 };
   return { color: '#ffa500', weight: 3 };
 }
+
+/* ================= Grundstücksgrenzen (ALKIS aus QGIS) ================= */
+// grenzen.geojson liegt neben der App auf GitHub (WGS 84). Linien oder Flurstücks-Polygone, nur die Umrisse werden gezeichnet.
+const grenzenLayer = L.geoJSON(null, {
+  // Flurstücksgrenzen magenta, nicht festgestellte Grenze gelb gestrichelt
+  style: f => (f.geometry && f.geometry.type === 'Point')
+    ? { radius: 5, color: '#ffffff', weight: 1.5, fillColor: '#e0001b', fillOpacity: 1 }
+    : String((f.properties || {}).typ || '').toLowerCase().includes('nicht')
+    ? { color: '#ffd400', weight: 4, opacity: 1, dashArray: '6 5', fill: false }
+    : { color: '#ff2bd6', weight: 2.5, opacity: .9, fill: false },
+  // Grenzsteine / Grenzrohre als kleine rote Punkte
+  pointToLayer: (f, ll) => L.circleMarker(ll, { radius: 5, color: '#fff', weight: 1.5, fillColor: '#e0001b', fillOpacity: 1 }),
+  onEachFeature: (f, l) => {
+    const p = f.properties || {};
+    let t;
+    if (f.geometry && f.geometry.type === 'Point') t = [p.typ || 'Grenzpunkt', p.name].filter(Boolean).join(' ');
+    else {
+      // eigene Datei (name) oder übliche ALKIS-Felder: Flurstückskennzeichen / -nummer, Gemarkung
+      const nr = p.flstkennz || p.FLSTKENNZ || p.flurstueck || p.Flurstueck || p.flurstnr || p.FLURSTNR || p.label || '';
+      const gem = p.gemarkung || p.Gemarkung || p.GEMARKUNG || '';
+      t = p.name || [nr && 'Flst. ' + nr, gem].filter(Boolean).join(' · ');
+    }
+    if (t) l.bindTooltip(esc(t), { sticky: true });
+  },
+});
+async function grenzenLaden(manuell) {
+  try {
+    const r = await fetch(CONFIG.GRENZEN_DATEI, { cache: manuell ? 'reload' : 'default' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const gj = await r.json();
+    grenzenLayer.clearLayers(); grenzenLayer.addData(gj);
+    if (ls.get('grenzenAus') !== '1' && !map.hasLayer(grenzenLayer)) grenzenLayer.addTo(map);
+    grenzenLayer.bringToBack();
+    if (manuell) toast('Grundstücksgrenzen geladen: ' + (gj.features || []).length + ' Objekte');
+  } catch (e) { if (manuell) toast('Keine Grenz-Datei gefunden (' + CONFIG.GRENZEN_DATEI + ')', 4000); }
+}
+map.on('overlayadd', e => { if (e.layer === grenzenLayer) ls.set('grenzenAus', '0'); });
+map.on('overlayremove', e => { if (e.layer === grenzenLayer) ls.set('grenzenAus', '1'); });
+ebenen.addOverlay(grenzenLayer, 'Grundstücksgrenzen');
 
 async function wegeLaden(manuell) {
   try {
@@ -311,13 +361,13 @@ async function zeichnen() {
   const alle = (await idb.all('einrichtungen')).filter(e => !e.abgebaut);
   punktLayer.clearLayers();
   alle.forEach(e => {
-    if (e.lat == null || e.lon == null) return;
+    if (e.lat == null || e.lon == null || !(artSichtbar(e) || e.id === treffer)) return;
     const kz = esc(artInfo(e.art).kuerzel);
     let kl;
     if (istGast()) kl = e.meinStand ? 'mk-meins' : e.zustand === 'gesperrt' ? 'mk-gesperrt' : 'mk-gast';
     else kl = 'mk-' + status(e).ampel;
-    const icon = L.divIcon({ className: '', html: `<div class="mk ${kl}${e.pending ? ' mk-pending' : ''}">${kz}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
-    L.marker([e.lat, e.lon], { icon, zIndexOffset: e.meinStand ? 1000 : 0 })
+    const icon = L.divIcon({ className: '', html: `<div class="mk ${kl}${e.pending ? ' mk-pending' : ''}${e.id === treffer ? ' mk-treffer' : ''}">${kz}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+    L.marker([e.lat, e.lon], { icon, zIndexOffset: e.id === treffer ? 2000 : e.meinStand ? 1000 : 0 })
       .bindTooltip(esc(e.name), { direction: 'top', offset: [0, -14] })
       .on('click', () => detail(e.id)).addTo(punktLayer);
   });
@@ -325,8 +375,91 @@ async function zeichnen() {
   $('warte').hidden = !offen;
   $('warte').textContent = offen + ' ausstehend';
   const z = $('zahlHandeln');
-  if (z) z.textContent = istGast() ? alle.length : alle.filter(e => status(e).ampel !== 'gruen').length;
+  const sichtbar = alle.filter(artSichtbar);
+  if (z) z.textContent = istGast() ? sichtbar.length : sichtbar.filter(e => status(e).ampel !== 'gruen').length;
+  anzeigeZeichnen(alle);
 }
+
+/* ================= Anzeige-Auswahl (welche Arten) ================= */
+// Gemerkt werden die AUSgeblendeten Arten – neue Arten sind dadurch immer erst einmal sichtbar.
+const artenAus = new Set((() => { try { return JSON.parse(ls.get('artenAus')) || []; } catch (e) { return []; } })());
+let treffer = null;     // über die Suche geöffnete Einrichtung: bleibt auf der Karte hervorgehoben, auch wenn ihre Art aus ist
+function artSichtbar(e) { return !!e.meinStand || !artenAus.has(e.art); }
+function artenAusSetzen(arten) {
+  artenAus.clear(); arten.forEach(a => artenAus.add(a));
+  ls.set('artenAus', JSON.stringify([...artenAus]));
+  zeichnen();
+  if ($('seiteListe').classList.contains('offen')) liste();
+}
+/** Vorhandene Arten in der Reihenfolge des Blatts „Arten“, mit Anzahl */
+function artenVorhanden(alle) {
+  const zahl = {};
+  alle.forEach(e => zahl[e.art] = (zahl[e.art] || 0) + 1);
+  const folge = konfig().arten.map(a => a.art);
+  const rang = a => folge.includes(a) ? folge.indexOf(a) : 999;
+  return Object.keys(zahl).sort((a, b) => rang(a) - rang(b)).map(art => ({ art, zahl: zahl[art] }));
+}
+function anzeigeZeichnen(alle) {
+  const arten = artenVorhanden(alle), an = arten.filter(a => !artenAus.has(a.art));
+  const gefiltert = an.length < arten.length;
+  $('btnAnzeige').classList.toggle('an', gefiltert);
+  $('btnAnzeige').textContent = gefiltert ? `Anzeige ${an.length}/${arten.length}` : 'Anzeige';
+  $('anzeigeArten').innerHTML = arten.length ? arten.map(a => `<label><input type="checkbox" value="${esc(a.art)}" ${artenAus.has(a.art) ? '' : 'checked'}><b>${esc(artInfo(a.art).kuerzel)}</b> ${esc(a.art)} <span class="meta">${a.zahl}</span></label>`).join('')
+    : '<span class="meta">Noch keine Einrichtungen geladen.</span>';
+  $('anzeigeArten').querySelectorAll('input').forEach(i => i.onchange = () => {
+    const aus = new Set(artenAus);
+    if (i.checked) aus.delete(i.value); else aus.add(i.value);
+    artenAusSetzen(aus);
+  });
+}
+$('btnAnzeige').onclick = () => { suchlisteZu(); $('anzeigePanel').hidden = !$('anzeigePanel').hidden; };
+$('btnArtenAlle').onclick = () => artenAusSetzen([]);
+$('btnArtenKeine').onclick = async () => artenAusSetzen(artenVorhanden((await idb.all('einrichtungen')).filter(e => !e.abgebaut)).map(a => a.art));
+$('btnAnzeigeZu').onclick = () => $('anzeigePanel').hidden = true;
+
+/* ================= Suche nach Name (oder Nr.) ================= */
+// Zwei Schreibweisen, damit „Käfer“, „Kaefer“ und „kafer“ dasselbe finden
+const glatt = t => String(t || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const lang = t => String(t || '').normalize('NFC').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
+function passt(e, suche) {
+  const text = e.name + ' ' + e.nr;
+  return [glatt, lang].some(f => { const t = f(text); return f(suche).split(/\s+/).filter(Boolean).every(w => t.includes(w)); });
+}
+function suchlisteZu() { $('suchListe').hidden = true; }
+let suchLauf = 0;
+async function suchen() {
+  const q = $('suche').value.trim(), lauf = ++suchLauf;
+  $('btnSucheLeer').hidden = !$('suche').value;
+  $('anzeigePanel').hidden = true;
+  if (!q) { suchlisteZu(); if (treffer) { treffer = null; zeichnen(); } return []; }
+  const alle = (await idb.all('einrichtungen')).filter(e => !e.abgebaut && passt(e, q));
+  if (lauf !== suchLauf) return [];   // inzwischen weitergetippt
+  const vorn = e => glatt(e.name).startsWith(glatt(q)) || lang(e.name).startsWith(lang(q)) || glatt(e.nr) === glatt(q) ? 0 : 1;
+  alle.sort((a, b) => vorn(a) - vorn(b) || String(a.name).localeCompare(String(b.name), 'de', { numeric: true }));
+  $('suchListe').innerHTML = !alle.length ? '<div class="meta" style="padding:12px">Nichts gefunden.</div>' : alle.map(e => {
+    const farbe = istGast() ? (e.meinStand ? '#f2c94c' : e.zustand === 'gesperrt' ? AMPEL.rot : '#3b2f22') : AMPEL[status(e).ampel];
+    const zusatz = [esc(e.nr), esc(e.art), e.lat == null ? 'ohne Position' : '', artSichtbar(e) ? '' : 'ausgeblendet'].filter(Boolean).join(' · ');
+    return `<div class="eintrag" data-id="${esc(e.id)}"><span class="kz" style="background:${farbe};${e.meinStand ? 'color:#3b2f22' : ''}">${esc(artInfo(e.art).kuerzel)}</span>
+      <div class="txt"><b>${esc(e.name)}</b><span class="meta">${zusatz}</span></div><span class="dist">${esc(entfernungText(e))}</span></div>`;
+  }).join('');
+  $('suchListe').querySelectorAll('.eintrag').forEach(el => el.onclick = () => trefferOeffnen(el.dataset.id));
+  $('suchListe').hidden = false;
+  return alle;
+}
+async function trefferOeffnen(id) {
+  const e = await idb.get('einrichtungen', id);
+  if (!e) return;
+  treffer = id;
+  $('suche').blur(); suchlisteZu();
+  if (e.lat != null) map.setView([e.lat, e.lon], Math.max(map.getZoom(), 17));
+  await zeichnen();
+  detail(id);
+}
+$('suche').oninput = suchen;
+$('suche').onfocus = () => { if ($('suche').value.trim()) suchen(); };
+$('suche').onkeydown = async ev => { if (ev.key !== 'Enter') return; const l = await suchen(); if (l.length) trefferOeffnen(l[0].id); };
+$('btnSucheLeer').onclick = () => { $('suche').value = ''; suchen(); };
+map.on('click dragstart', () => { suchlisteZu(); $('anzeigePanel').hidden = true; });
 
 /** Knöpfe und Legende je nach Rolle */
 function oberflaeche() {
@@ -497,6 +630,11 @@ function positionsWahlStarten(start) {
     posWahl.nurAnzeige = true;
     $('gpsInfo').innerHTML = `Bisherige Position<br><span class="meta">${start.lat.toFixed(6)}, ${start.lon.toFixed(6)}</span>`;
   } else if (start && start.manuell) posWahl.setzeManuell(start.manuell);
+  else if (start) {
+    // Bearbeiten ohne Position: nicht still den eigenen Standort übernehmen (z. B. am Schreibtisch)
+    posWahl.nurAnzeige = true;
+    $('gpsInfo').textContent = 'Noch keine Position. Vor Ort „Mein Standort“ antippen oder auf der Karte wählen.';
+  }
   else if (letztePos && Date.now() - letztePos.timestamp < 15000) posWahl.neuePos(letztePos);
   $('btnGps').onclick = () => {
     posWahl.manuell = null; posWahl.beste = null; posWahl.nurAnzeige = false;
@@ -525,6 +663,58 @@ map.on('contextmenu', e => {
   formEinrichtung(null, e.latlng);
 });
 
+/* ================= Wildkamera-Angaben ================= */
+function kameraBlock(e) {
+  const jn = (id, w) => `<select id="${id}">${[['', 'nicht erfasst'], ['ja', 'ja'], ['nein', 'nein']].map(([v, t]) => `<option value="${v}" ${v === (w || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  return `<div id="kameraBlock" class="karte" hidden>
+    <b>📷 Wildkamera</b>
+    ${konfig().kamera ? `
+    <label class="feld">Fabrikat / Modell</label>
+    <input type="text" id="kFabrikat" list="kFabrikate" autocomplete="off" placeholder="z. B. Dörr SnapShot Cloud 4G" value="${esc(e && e.fabrikat)}"><datalist id="kFabrikate"></datalist>
+    <label class="feld">Seriennummer</label>
+    <input type="text" id="kSerie" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${esc(e && e.seriennummer)}">
+    <div class="reihe">
+      <div><label class="feld">Vorhängeschloss</label>${jn('kSchloss', e && e.schloss)}</div>
+      <div><label class="feld">Solarmodul</label>${jn('kSolar', e && e.solar)}</div>
+    </div>
+    <div id="kGurtFeld"></div>` : '<div class="hinweis">Fabrikat, Seriennummer usw. gehen erst, wenn das Backend aktualisiert ist (Code.gs, neue Version).</div>'}
+  </div>`;
+}
+/** Block je nach gewählter Art zeigen; Gurt-Datum nur, wenn es die Maßnahme im Sheet gibt. */
+function kameraBlockStarten(e) {
+  const zeigen = () => {
+    const art = $('fArt').value;
+    $('kameraBlock').hidden = !istKamera(art);
+    if (!$('kGurtFeld')) return;
+    const m = gurtMassnahme(art), l = m && e && e.massnahmen && e.massnahmen[m.name];
+    $('kGurtFeld').innerHTML = m ? `<label class="feld">Gurt nachgespannt am</label>
+      <input type="date" id="kGurt" max="${heuteISO()}">
+      <div class="meta" style="margin-top:4px">${l ? 'Zuletzt: ' + fmtTag(l.datum) + (massnahmeOffen(m, l) ? ' – dieses Jahr noch nicht' : ' – dieses Jahr erledigt') : 'Noch nie eingetragen.'} Leer lassen, wenn nicht gespannt wurde.</div>` : '';
+  };
+  $('fArt').onchange = zeigen;
+  zeigen();
+  if ($('kFabrikate')) idb.all('einrichtungen').then(l => {
+    if ($('kFabrikate')) $('kFabrikate').innerHTML = [...new Set(l.map(x => x.fabrikat).filter(Boolean))].sort().map(f => `<option value="${esc(f)}">`).join('');
+  });
+}
+function kameraWerte() {
+  if ($('kameraBlock').hidden || !$('kFabrikat')) return { felder: {}, gurt: '' };
+  const gurt = $('kGurt') ? $('kGurt').value : '';
+  if (gurt > heuteISO()) fehler('Gurt: Das Datum liegt in der Zukunft');
+  return { felder: { fabrikat: $('kFabrikat').value.trim(), seriennummer: $('kSerie').value.trim(), schloss: $('kSchloss').value, solar: $('kSolar').value }, gurt };
+}
+/** Karte in den Details */
+function kameraKarte(e) {
+  if (!istKamera(e.art)) return '';
+  const m = gurtMassnahme(e.art), l = m && e.massnahmen && e.massnahmen[m.name], jahr = new Date().getFullYear();
+  const erledigt = l && new Date(l.datum).getFullYear() === jahr;
+  const z = (k, w) => `<tr><td>${k}</td><td>${w ? esc(w) : '<span class="meta">nicht erfasst</span>'}</td></tr>`;
+  return `<label class="feld">Wildkamera</label><div class="karte" style="padding:2px 10px"><table class="mtab" id="kameraTab">
+    ${z('Fabrikat', e.fabrikat)}${z('Seriennummer', e.seriennummer)}${z('Vorhängeschloss', e.schloss)}${z('Solarmodul', e.solar)}
+    ${m ? z('Gurt ' + jahr + ' nachgespannt', erledigt ? 'ja, ' + fmtTag(l.datum) : 'nein') : ''}</table></div>
+    ${m && !erledigt ? '<button class="knopf sekundaer" id="btnGurt" style="width:100%;margin-top:8px">🔧 Gurt nachgespannt</button>' : ''}`;
+}
+
 /* ================= Neue Einrichtung / Bearbeiten (Leitung) ================= */
 function formEinrichtung(e, kartenPos) {
   const k = konfig();
@@ -538,6 +728,7 @@ function formEinrichtung(e, kartenPos) {
     <select id="fArt">${neu ? '<option value="">– bitte wählen –</option>' : ''}${k.arten.map(a => `<option ${!neu && a.art === e.art ? 'selected' : ''}>${esc(a.art)}</option>`).join('')}</select>
     <label class="feld">Name</label>
     <input type="text" id="fName" placeholder="z. B. Kanzel Eichenschlag" value="${neu ? '' : esc(e.name)}">
+    ${kameraBlock(e)}
     ${positionsBlock()}
     <div class="reihe">
       <div><label class="feld">Baujahr</label><input type="text" id="fBaujahr" inputmode="numeric" value="${neu ? '' : esc(e.baujahr || '')}"></div>
@@ -552,32 +743,40 @@ function formEinrichtung(e, kartenPos) {
     if (!art) fehler('Bitte die Art wählen');
     if (!name) fehler('Bitte einen Namen eintragen');
     const pos = posWahl && posWahl.wert();
+    const kam = kameraWerte();
     const gast = $('fGast').value;
     if (neu) {
       if (!pos && !confirm('Ohne Position speichern? Sie kann später gesetzt werden.')) return false;
       const id = uuid(), jetzt = new Date().toISOString();
       const data = { id, opId: 'create-' + id, name, art, baujahr: $('fBaujahr').value.trim(), notiz: $('fNotiz').value.trim(),
-        fotos: fotos.slice(), datum: jetzt, ...(pos || {}) };
+        fotos: fotos.slice(), datum: jetzt, ...kam.felder, ...(pos || {}) };
       if (gast) data.fuerGaeste = gast === 'ja';
-      await idb.put('outbox', { opKey: opKey(), action: 'create', data });
+      if (artenAus.has(art)) artenAusSetzen([...artenAus].filter(a => a !== art));   // sonst wäre der neue Punkt unsichtbar
+      const schluessel = opKey();
+      await idb.put('outbox', { opKey: schluessel, action: 'create', data });
       await idb.put('einrichtungen', {
         id, nr: artInfo(art).kuerzel + '-?', name, art, lat: pos ? pos.lat : null, lon: pos ? pos.lon : null,
         genauigkeit: pos && pos.genauigkeit ? Math.round(pos.genauigkeit) : '', quelle: pos ? pos.quelle : '',
         baujahr: data.baujahr, notiz: data.notiz, zustand: 'in Ordnung', mangel: '', letztePruefung: '',
         fuerGaeste: gast ? gast === 'ja' : artInfo(art).fuerGaeste, fotoIds: [], fotoLokal: data.fotos, massnahmen: {},
-        verlauf: [{ typ: 'angelegt', datum: jetzt, von: meinName(), text: art }], pending: true,
+        verlauf: [{ typ: 'angelegt', datum: jetzt, von: meinName(), text: art }], pending: true, ...kam.felder,
       });
-      posWahl = null; schliesseSeiten(); toast('Angelegt ✔'); await zeichnen(); sync();
+      posWahl = null; schliesseSeiten();
+      // Schlüssel mit Anhang: der Gurt-Eintrag wird sicher nach dem Anlegen gesendet
+      if (kam.gurt) await eintragen('massnahme', { id, massnahmen: [gurtMassnahme(art).name], datum: datumAusFeld(kam.gurt) }, 'Angelegt ✔', { key: schluessel + '-b' });
+      else { toast('Angelegt ✔'); await zeichnen(); sync(); }
     } else {
-      const d = { id: e.id, name, art, baujahr: $('fBaujahr').value.trim(), notiz: $('fNotiz').value.trim() };
+      const d = { id: e.id, name, art, baujahr: $('fBaujahr').value.trim(), notiz: $('fNotiz').value.trim(), ...kam.felder };
       if (gast && (gast === 'ja') !== !!e.fuerGaeste) d.fuerGaeste = gast === 'ja';
       if (pos && !posWahl.nurAnzeige) Object.assign(d, pos);
       posWahl = null;
-      await eintragen('update', d, 'Geändert ✔');
+      await eintragen('update', d, 'Geändert ✔', { ohneSync: !!kam.gurt });
+      if (kam.gurt) await eintragen('massnahme', { id: e.id, massnahmen: [gurtMassnahme(art).name], datum: datumAusFeld(kam.gurt) }, 'Geändert ✔');
       detail(e.id);
     }
   });
   const fotos = neu ? fotoSammler($('fFotos')) : [];
+  kameraBlockStarten(e);
   if (!neu) $('fGast').value = e.fuerGaeste ? 'ja' : 'nein';
   positionsWahlStarten(neu ? (kartenPos ? { manuell: kartenPos } : null) : { lat: e.lat, lon: e.lon });
   if (!neu) $('btnAbbauen').onclick = async () => {
@@ -599,8 +798,8 @@ async function detail(id) {
   const mz = massnahmenFuer(e).map(m => {
     const l = e.massnahmen && e.massnahmen[m.name];
     const t = l ? tageSeit(l.datum) : null;
-    const farbe = !m.tage ? '#999' : (l == null || t > m.tage) ? AMPEL.gelb : (t > m.tage * 0.85 ? AMPEL.orange : AMPEL.gruen);
-    return `<tr><td><span class="dot" style="background:${farbe}"></span>${esc(m.name)}${m.tage ? ` <span class="meta">(alle ${m.tage} T.)</span>` : ''}</td>
+    const farbe = !hatIntervall(m) ? '#999' : massnahmeOffen(m, l) ? AMPEL.gelb : (!m.jahr && t > m.tage * 0.85 ? AMPEL.orange : AMPEL.gruen);
+    return `<tr><td><span class="dot" style="background:${farbe}"></span>${esc(m.name)}${m.jahr ? ' <span class="meta">(jedes Jahr)</span>' : m.tage ? ` <span class="meta">(alle ${m.tage} T.)</span>` : ''}</td>
       <td>${l ? fmtTag(l.datum) + '<br><span class="meta">' + (t === 0 ? 'heute' : 'vor ' + t + ' T.') + ' · ' + esc(l.von) + '</span>' : '<span class="meta">noch nie</span>'}</td></tr>`;
   }).join('');
   const np = s.np;
@@ -625,6 +824,7 @@ async function detail(id) {
       <button class="knopf sekundaer" id="btnFotos">📷 Fotos</button>
       ${istLeitung() ? '<button class="knopf sekundaer" id="btnBearbeiten">✏️ Bearbeiten</button>' : ''}
     </div>
+    ${kameraKarte(e)}
     ${mz ? `<label class="feld">Maßnahmen</label><div class="karte" style="padding:2px 10px"><table class="mtab">${mz}</table></div>` : ''}
     ${e.notiz ? `<label class="feld">Notiz</label><div class="karte">${esc(e.notiz)}</div>` : ''}
     ${fotos.length ? '<label class="feld">Fotos</label>' + fotoGalerie(fotos) : ''}
@@ -633,6 +833,7 @@ async function detail(id) {
     ${e.lat != null ? `<p><a href="https://www.google.com/maps/search/?api=1&query=${e.lat},${e.lon}" target="_blank">In Google Maps öffnen</a> · <span class="meta">${e.lat.toFixed(6)}, ${e.lon.toFixed(6)}${e.quelle ? ' · ' + esc(e.quelle) : ''}</span></p>` : ''}`;
   if ($('btnFuehren')) $('btnFuehren').onclick = () => fuehrungStarten(e);
   $('btnMassnahme').onclick = () => formMassnahme(e);
+  if ($('btnGurt')) $('btnGurt').onclick = () => formMassnahme(e, gurtMassnahme(e.art).name);
   if ($('btnPruefung')) $('btnPruefung').onclick = () => formPruefung(e);
   $('btnMangel').onclick = () => formMangel(e);
   if ($('btnBehoben')) $('btnBehoben').onclick = () => formBehoben(e);
@@ -657,7 +858,7 @@ function verlaufZeile(v) {
 /* ================= Formulare: Maßnahme, Prüfung, Mangel, Behoben, Fotos ================= */
 function datumFeld() { return `<label class="feld">Datum</label><input type="date" id="fDatum" value="${heuteISO()}" max="${heuteISO()}">`; }
 
-function formMassnahme(e) {
+function formMassnahme(e, vorwahl) {
   const liste = massnahmenFuer(e);
   formZurueck = () => detail(e.id);
   formOeffnen(`
@@ -665,7 +866,7 @@ function formMassnahme(e) {
     <label class="feld">Was wurde gemacht?</label>
     ${liste.length ? `<div class="chips" id="fMass">${liste.map(m => {
       const l = e.massnahmen && e.massnahmen[m.name];
-      return `<label><input type="checkbox" value="${esc(m.name)}">${esc(m.name)}${l ? ` <span class="meta">· ${fmtTag(l.datum)}</span>` : ''}</label>`;
+      return `<label><input type="checkbox" value="${esc(m.name)}" ${m.name === vorwahl ? 'checked' : ''}>${esc(m.name)}${l ? ` <span class="meta">· ${fmtTag(l.datum)}</span>` : ''}</label>`;
     }).join('')}</div>` : '<div class="hinweis">Für diese Art sind keine Maßnahmen hinterlegt (Blatt „Massnahmen“).</div>'}
     ${datumFeld()}
     <div class="reihe">
@@ -800,7 +1001,8 @@ function gastStart() {
 let listeFilter = ls.get('listeFilter') || 'handeln';
 
 async function liste() {
-  const alle = (await idb.all('einrichtungen')).filter(e => !e.abgebaut);
+  const gesamt = (await idb.all('einrichtungen')).filter(e => !e.abgebaut);
+  const alle = gesamt.filter(artSichtbar);
   let gefiltert;
   if (istGast()) {
     $('listeTitel').textContent = 'Sitze';
@@ -809,7 +1011,7 @@ async function liste() {
   } else {
     const k = konfig();
     const filter = [['handeln', 'Zu erledigen'], ['maengel', 'Mängel/gesperrt'], ['pruefung', 'UVV fällig'], ['ohnepos', 'Ohne Position'], ['alle', 'Alle']];
-    const mass = k.massnahmen.filter(m => m.tage);
+    const mass = k.massnahmen.filter(hatIntervall);
     if (!filter.some(f => f[0] === listeFilter) && !mass.some(m => 'm:' + m.name === listeFilter)) listeFilter = 'handeln';
     $('listeTitel').textContent = 'Übersicht';
     $('listeFilter').innerHTML = filter.map(([k2, l]) => `<button data-f="${esc(k2)}" class="${k2 === listeFilter ? 'an' : ''}">${esc(l)}</button>`).join('')
@@ -835,7 +1037,9 @@ async function liste() {
     if (!istGast()) { const r = rang[status(a).ampel] - rang[status(b).ampel]; if (r) return r; }
     return String(a.name).localeCompare(String(b.name), 'de');
   });
-  $('listeInhalt').innerHTML = !gefiltert.length ? '<p class="meta">Nichts in dieser Auswahl. 👍</p>'
+  const verborgen = gesamt.length - alle.length;
+  $('listeInhalt').innerHTML = (verborgen ? `<div class="hinweis" style="margin:0 0 10px">${verborgen} Einrichtung(en) über „Anzeige“ ausgeblendet. <button class="knopf sekundaer klein" id="btnListeAlle" style="margin-top:6px">Alle Arten zeigen</button></div>` : '')
+    + (!gefiltert.length ? '<p class="meta">Nichts in dieser Auswahl. 👍</p>'
     : `<p class="meta">${gefiltert.length} Einrichtung(en)${letztePos ? ' · nach Entfernung' : ''}</p>` + gefiltert.map(e => {
       const s = istGast() ? null : status(e);
       const farbe = istGast() ? (e.meinStand ? '#f2c94c' : e.zustand === 'gesperrt' ? AMPEL.rot : '#3b2f22') : AMPEL[s.ampel];
@@ -844,7 +1048,8 @@ async function liste() {
         : [esc(e.nr) + ' · ' + esc(e.art), ...s.gruende.slice(0, 2).map(esc)].join('<br>');
       return `<div class="eintrag" data-id="${esc(e.id)}"><span class="kz" style="background:${farbe};${e.meinStand ? 'color:#3b2f22' : ''}">${esc(artInfo(e.art).kuerzel)}</span>
         <div class="txt"><b>${esc(e.name)}</b><span class="meta">${unter}</span></div><span class="dist">${esc(entfernungText(e))}</span></div>`;
-    }).join('');
+    }).join(''));
+  if ($('btnListeAlle')) $('btnListeAlle').onclick = () => artenAusSetzen([]);
   $('listeInhalt').querySelectorAll('.eintrag').forEach(el => el.onclick = async () => {
     const e = await idb.get('einrichtungen', el.dataset.id);
     if (e && e.lat != null) map.setView([e.lat, e.lon], Math.max(map.getZoom(), 17));
@@ -977,7 +1182,7 @@ $('btnMenu').onclick = async () => {
   oeffneSeite('seiteMenu');
 };
 $('btnMenuZu').onclick = schliesseSeiten;
-$('btnWege').onclick = () => { schliesseSeiten(); wegeLaden(true); };
+$('btnWege').onclick = () => { schliesseSeiten(); wegeLaden(true); grenzenLaden(true); };
 $('btnVerwerfen').onclick = async () => {
   const fehl = (await idb.all('outbox')).filter(o => o.fehler);
   if (!confirm(fehl.length + ' abgelehnte Einträge endgültig verwerfen?')) return;
@@ -991,7 +1196,7 @@ $('btnToken').onclick = async () => {
   if (offen && !confirm(offen + ' Einträge sind noch nicht gesendet und gehen beim Wechsel verloren. Trotzdem wechseln?')) return;
   ls.set('token', t); ls.set('name', ''); ls.set('rolle', ''); ls.set('gast', '{}');
   await idb.replaceAll('outbox', []); await idb.replaceAll('einrichtungen', []);
-  gastGezeigt = false; start();
+  gastGezeigt = false; treffer = null; $('suche').value = ''; suchen(); artenAusSetzen([]); start();
 };
 
 /* ================= Start ================= */
@@ -999,6 +1204,7 @@ async function start() {
   oberflaeche();
   await zeichnen();
   wegeLaden(false);
+  grenzenLaden(false);
   if (!token()) { toast('Ohne Zugangscode kein Sync möglich', 4000); return; }
   sync();
 }

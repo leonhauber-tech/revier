@@ -1,6 +1,6 @@
 /* Service Worker – macht die App offline startfähig und speichert Kartenkacheln.
    Bei jeder Änderung an index.html/app.js VERSION hochzählen, damit Handys die neue Version holen. */
-const VERSION = 'v1';
+const VERSION = 'v1.4';
 const SHELL = 'revier-shell-' + VERSION;
 const TILES = 'kacheln-v1';
 const FOTOS = 'fotos-v1';

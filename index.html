@@ -24,6 +24,22 @@
   .pill { background:rgba(255,255,255,.18); border-radius:12px; padding:3px 9px; white-space:nowrap; }
   .pill.off { background:#a35a00; }
   .bar button { background:none; border:0; color:#fff; font-size:20px; padding:4px 6px; }
+  /* Suche und Anzeige-Auswahl */
+  .suchzeile { position:absolute; z-index:1001; left:10px; right:10px; top:calc(env(safe-area-inset-top) + 56px); display:flex; gap:8px; }
+  .suchfeld { flex:1; position:relative; min-width:0; }
+  .suchfeld #suche { width:100%; height:44px; font-size:17px; padding:0 40px 0 12px; border-radius:22px; border:1px solid #c9c5bb; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,.3); -webkit-appearance:none; appearance:none; }
+  .suchfeld button { position:absolute; right:0; top:0; width:42px; height:44px; border:0; background:none; font-size:17px; color:var(--grau); }
+  #btnAnzeige { height:44px; border:0; border-radius:22px; padding:0 14px; font-size:15px; font-weight:600; background:#fff; color:var(--text); box-shadow:0 2px 8px rgba(0,0,0,.3); white-space:nowrap; }
+  #btnAnzeige.an { background:#f2c94c; color:#3b2f22; }
+  .klappe { position:absolute; z-index:1002; left:10px; right:10px; top:calc(env(safe-area-inset-top) + 106px); max-height:46vh; max-height:46dvh; overflow:auto;
+            background:var(--hell); border-radius:12px; box-shadow:0 6px 20px rgba(0,0,0,.4); padding:8px; }
+  .klappe .eintrag { padding:10px; margin-bottom:6px; }
+  #anzeigePanel { padding:12px; }
+  #anzeigePanel .chips label { padding:9px 12px; font-size:15px; opacity:.6; }
+  #anzeigePanel .chips label:has(input:checked) { opacity:1; }
+  .mk.mk-treffer { box-shadow:0 0 0 5px #00b7ff, 0 1px 6px rgba(0,0,0,.7); }
+  body.waehlen .suchzeile, body.waehlen .klappe { display:none; }
+  [hidden] { display:none !important; }
   .fabs { position:absolute; z-index:1000; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 16px);
           display:flex; gap:10px; justify-content:center; pointer-events:none; }
   .fab { pointer-events:auto; border:0; border-radius:30px; padding:14px 18px; font-size:16px; font-weight:700; color:#fff;
@@ -95,7 +111,7 @@
   .punkt .frage { font-weight:600; margin-bottom:8px; }
   .punkt .chips label { padding:7px 12px; font-size:15px; }
   .punkt .chips label:has(input[value=Mangel]:checked) { border-color:var(--rot); background:#fbe3d6; }
-  .toast { position:absolute; z-index:3000; left:50%; transform:translateX(-50%); top:calc(env(safe-area-inset-top) + 60px);
+  .toast { position:absolute; z-index:3000; left:50%; transform:translateX(-50%); top:calc(env(safe-area-inset-top) + 112px);
            background:#222; color:#fff; padding:10px 16px; border-radius:8px; font-size:15px; display:none; max-width:90%; }
   .menu a, .menu button.zeile { display:block; width:100%; text-align:left; background:#fff; border:0; border-radius:10px; padding:14px; margin-bottom:8px; font-size:16px; color:var(--text); text-decoration:none; }
   /* Position auf der Karte wählen */
@@ -143,6 +159,24 @@
   <span id="warte" class="pill" hidden></span>
   <button id="btnSync" title="Synchronisieren">⟳</button>
   <button id="btnMenu" title="Menü">☰</button>
+</div>
+
+<div class="suchzeile">
+  <div class="suchfeld">
+    <input type="text" id="suche" placeholder="Name suchen …" aria-label="Einrichtung nach Name suchen" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    <button id="btnSucheLeer" aria-label="Suche leeren" hidden>✕</button>
+  </div>
+  <button id="btnAnzeige">Anzeige</button>
+</div>
+<div class="klappe" id="suchListe" hidden></div>
+<div class="klappe" id="anzeigePanel" hidden>
+  <b>Was soll angezeigt werden?</b>
+  <div class="fotoknoepfe" style="margin:10px 0">
+    <button class="knopf sekundaer klein" id="btnArtenAlle">Alle</button>
+    <button class="knopf sekundaer klein" id="btnArtenKeine">Keine</button>
+    <button class="knopf primaer klein" id="btnAnzeigeZu" style="margin-left:auto">Fertig</button>
+  </div>
+  <div class="chips" id="anzeigeArten"></div>
 </div>
 
 <div class="legende" id="legende"></div>
@@ -214,7 +248,7 @@
   <div class="karte meta" id="menuInfo"></div>
   <div style="height:12px"></div>
   <button class="zeile" id="btnOffline">📥 Aktuellen Kartenausschnitt offline speichern</button>
-  <button class="zeile" id="btnWege">🥾 Wege neu laden</button>
+  <button class="zeile" id="btnWege">🥾 Wege & Grenzen neu laden</button>
   <button class="zeile" id="btnVerwerfen" hidden>🗑 Abgelehnte Einträge verwerfen</button>
   <button class="zeile" id="btnToken">🔑 Anderen Zugang verwenden</button>
   <div class="meta" style="margin:10px 4px">Karte: © GeoBasis-DE / BKG (basemap.de), CC BY 4.0 · Luftbild: © Bayerische Vermessungsverwaltung, CC BY 4.0</div>
